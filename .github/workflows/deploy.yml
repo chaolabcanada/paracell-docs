@@ -1,0 +1,54 @@
+# Deploys the compiled Sphinx docs to Cloudflare Pages (project: paracell-docs).
+#   push to main      -> production, served at https://docs.paracell.org
+#   pull request      -> preview at https://<branch>.paracell-docs.pages.dev
+# Needs two repository secrets: CLOUDFLARE_API_TOKEN (Pages: Edit) and CLOUDFLARE_ACCOUNT_ID.
+name: Deploy to Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      # Upload only the site, not repo housekeeping files.
+      - name: Stage site
+        run: |
+          mkdir -p "$RUNNER_TEMP/site"
+          rsync -a \
+            --exclude '.git' --exclude '.github' \
+            --exclude 'README.md' --exclude '.nojekyll' \
+            ./ "$RUNNER_TEMP/site/"
+          test -f "$RUNNER_TEMP/site/index.html"
+
+      # Pull requests from forks get no secrets, so they stop after staging.
+      - name: Deploy
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: >
+          npx --yes wrangler@4 pages deploy "$RUNNER_TEMP/site"
+          --project-name=paracell-docs
+          --branch="$BRANCH"
+          --commit-hash="$COMMIT"
